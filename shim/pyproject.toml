@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "m3-port-shim"
+version = "0.0.1"
+description = "vLLM general-plugin shim registering autoround_mixed + MiniMax-M3 key-translating loader"
+
+[project.entry-points."vllm.general_plugins"]
+m3_port = "m3_port_plugin:register"
+
+[tool.setuptools]
+py-modules = ["m3_port_plugin", "m3_quant", "m3_official_loader", "m3_vl_loader"]

@@ -1,0 +1,74 @@
+# PRODUCTION 2026-07-04: M3 nvfp4-KV 262k + torch.compile/inductor + EAGLE3 + vision + tool/reasoning parsers.
+# The bet: EAGLE3 (Inferact draft, accept ~2.7-3.5, benchmarked WITH --enforce-eager)
+# amortizes the ~120 host-staged all-reduces/token across accepted tokens —
+# the same mechanism that gets DeepSeek-V4-Flash-DSpark to ~35 tok/s on this pair.
+# Run ~/services/m3-config-surgery.py on BOTH nodes after weight download first.
+recipe_version: "2"
+model: aquaman164/MiniMax-M3-AutoRound-3.2bit-longctx
+runtime: vllm
+min_nodes: 2
+container: sparkrun-eugr-vllm-tf5:nvfp4kv-compile
+build_args:
+  - "--tf5"
+
+metadata:
+  description: |
+    M3 AutoRound 3.2bit VL, TP=2 cross-node eager + Inferact EAGLE3 draft
+    (1-layer llama, shares target embed/lm_head). dev537 has SupportsEagle3
+    on both M3 classes. Vision ON (m3_vl_loader).
+
+env:
+  M3_OFFICIAL_PORT: "1"
+  VLLM_USE_BREAKABLE_CUDAGRAPH: "0"
+  VLLM_DISABLE_COMPILE_CACHE: "1"
+  M3_CG_EAGER_BREAK: "0"
+  M3_COMPILE_SAFE_AR: "1"
+  NCCL_MAX_NCHANNELS: "2"
+  ONECOMP_PATH: "/cache/huggingface/m3port/OneCompression"
+  MIXED_MOE_GROUPED: "1"
+  VLLM_USE_FLASHINFER_SAMPLER: "0"
+  PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
+  OMP_NUM_THREADS: "8"
+  VLLM_ALLOW_LONG_MAX_MODEL_LEN: "1"
+
+pre_exec:
+  - "pip install --no-deps -e /cache/huggingface/m3port/shim"
+
+defaults:
+  port: 8888
+  host: 0.0.0.0
+  tensor_parallel: 2
+  pipeline_parallel: 1
+  gpu_memory_utilization: 0.89
+  max_model_len: 262144
+  max_num_seqs: 4
+  max_num_batched_tokens: 4096  # spec decode needs slack for draft token slots (vllm warns at 2048)
+
+command: |
+  vllm serve {model} \
+    --served-model-name {model} gx10 \
+    --quantization autoround_mixed \
+    --hf-overrides '{"architectures":["MiniMaxM3SparseForConditionalGeneration"],"rope_theta":5000000.0,"partial_rotary_factor":0.5,"rotary_dim":64,"hidden_act":"swigluoai","swiglu_alpha":1.702,"swiglu_beta":1.0,"swiglu_limit":7.0,"head_dim":128,"use_gemma_norm":true,"use_qk_norm":true,"qk_norm_type":"per_head","dense_intermediate_size":12288,"shared_intermediate_size":3072,"n_shared_experts":1,"scoring_func":"sigmoid","use_routing_bias":true,"routed_scaling_factor":2.0}' \
+    --speculative-config '{"method":"eagle3","model":"Inferact/MiniMax-M3-EAGLE3","num_speculative_tokens":3,"attention_backend":"TRITON_ATTN"}' \
+    --enable-auto-tool-choice \
+    --tool-parser-plugin /cache/huggingface/m3port/m3_tool_parser_plugin.py \
+    --tool-call-parser minimax_m3_xml \
+    --reasoning-parser m3_mmthink \
+    --reasoning-parser-plugin /cache/huggingface/m3port/m3_tool_parser_plugin.py \
+    --trust-remote-code \
+    --tensor-parallel-size {tensor_parallel} \
+    --pipeline-parallel-size {pipeline_parallel} \
+    --enable-expert-parallel \
+    --block-size 128 \
+    --attention-backend TRITON_ATTN \
+    --gpu-memory-utilization {gpu_memory_utilization} \
+    --max-model-len {max_model_len} \
+    --max-num-seqs {max_num_seqs} \
+    --max-num-batched-tokens {max_num_batched_tokens} \
+    --kv-cache-dtype nvfp4 \
+    --compilation-config '{"cudagraph_mode":"NONE","mode":3}' \
+    --limit-mm-per-prompt '{"image": 4, "video": 0}' \
+    --disable-custom-all-reduce \
+    --dtype bfloat16 \
+    --host {host} \
+    --port {port}
